@@ -328,10 +328,7 @@ func snoozeReminder(args []string, duration string) error {
 	// Remove any existing snooze timer first (for re-snooze case)
 	removeSnoozeTimer(manager, name)
 
-	snoozeUnit, err := systemd.GenerateSnoozeTimer(name, snoozeUntil)
-	if err != nil {
-		return fmt.Errorf("generating snooze timer: %w", err)
-	}
+	snoozeUnit := systemd.GenerateSnoozeTimer(name, snoozeUntil)
 	tmpDir, cleanup, err := manager.WriteUnits([]systemd.Unit{snoozeUnit})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s failed to write snooze timer: %v\n", yellow("Warning:"), err)

@@ -181,12 +181,12 @@ func checkSystemdUnitsDrift(applied *state.AppliedConfig) bool {
 		return false
 	}
 
-	desiredUnits, ok := generateDesiredUnits(applied)
-	if !ok {
+	if applied == nil {
+		fmt.Println(dim("SKIP") + " (no applied config)")
 		return false
 	}
 
-	changes := manager.ClassifyChanges(desiredUnits, existingUnits)
+	changes := manager.ClassifyChanges(desiredUnits(applied), existingUnits)
 	hasDrift := false
 
 	for _, u := range changes.Create {
@@ -223,35 +223,16 @@ func checkSystemdUnitsDrift(applied *state.AppliedConfig) bool {
 	return true
 }
 
-// generateDesiredUnits builds the expected units from applied config.
-func generateDesiredUnits(applied *state.AppliedConfig) ([]systemd.Unit, bool) {
+// desiredUnits builds the expected units from applied config.
+func desiredUnits(applied *state.AppliedConfig) []systemd.Unit {
 	var units []systemd.Unit
-	ok := true
-
-	if applied == nil {
-		fmt.Println(dim("SKIP") + " (no applied config)")
-		return nil, false
-	}
-
 	for name, t := range applied.Tasks {
-		u, err := systemd.GenerateTaskUnits(name, t.Schedule, t.OnMissed, applied.OrbitBin)
-		if err != nil {
-			fmt.Printf("\n   %s: Error generating units for task %s: %v\n", red("FAIL"), name, err)
-			ok = false
-			continue
-		}
-		units = append(units, u...)
+		units = append(units, systemd.GenerateTaskUnits(name, t.Schedule, t.OnMissed, applied.OrbitBin)...)
 	}
 	for name, r := range applied.Reminders {
-		u, err := systemd.GenerateReminderUnits(name, r.Schedule, applied.OrbitBin)
-		if err != nil {
-			fmt.Printf("\n   %s: Error generating units for reminder %s: %v\n", red("FAIL"), name, err)
-			ok = false
-			continue
-		}
-		units = append(units, u...)
+		units = append(units, systemd.GenerateReminderUnits(name, r.Schedule, applied.OrbitBin)...)
 	}
-	return units, ok
+	return units
 }
 
 // unitSnapshot is one batched systemctl query answering every per-unit check,

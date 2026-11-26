@@ -9,10 +9,7 @@ import (
 )
 
 func TestGenerateTaskUnits(t *testing.T) {
-	units, err := GenerateTaskUnits("test-task", []string{"daily"}, config.OnMissedRunOnce, "orbit")
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
+	units := GenerateTaskUnits("test-task", []string{"daily"}, config.OnMissedRunOnce, "orbit")
 
 	if len(units) != 2 {
 		t.Fatalf("Expected 2 units (service + timer), got %d", len(units))
@@ -41,10 +38,7 @@ func TestGenerateTaskUnits(t *testing.T) {
 }
 
 func TestGenerateTaskUnits_NoSchedule(t *testing.T) {
-	units, err := GenerateTaskUnits("deploy", nil, "", "orbit")
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
+	units := GenerateTaskUnits("deploy", nil, "", "orbit")
 
 	if len(units) != 1 {
 		t.Fatalf("Expected 1 unit (service only), got %d", len(units))
@@ -69,10 +63,7 @@ func TestGenerateTaskUnits_OnMissedPersistent(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		units, err := GenerateTaskUnits("test", []string{"daily"}, tc.onMissed, "orbit")
-		if err != nil {
-			t.Fatalf("Unexpected error for on_missed=%s: %v", tc.onMissed, err)
-		}
+		units := GenerateTaskUnits("test", []string{"daily"}, tc.onMissed, "orbit")
 
 		tmr := units[1]
 		expected := "Persistent=" + tc.expectedPersistent
@@ -85,10 +76,7 @@ func TestGenerateTaskUnits_OnMissedPersistent(t *testing.T) {
 }
 
 func TestGenerateReminderUnits(t *testing.T) {
-	units, err := GenerateReminderUnits("test-reminder", []string{"hourly"}, "orbit")
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
+	units := GenerateReminderUnits("test-reminder", []string{"hourly"}, "orbit")
 
 	if len(units) != 2 {
 		t.Fatalf("Expected 2 units (service + timer), got %d", len(units))
@@ -116,10 +104,7 @@ func TestGenerateReminderUnits(t *testing.T) {
 
 func TestGenerateSnoozeTimer(t *testing.T) {
 	snoozeTime := time.Date(2026, 5, 7, 15, 30, 0, 0, time.UTC)
-	unit, err := GenerateSnoozeTimer("weekly-review", snoozeTime)
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
+	unit := GenerateSnoozeTimer("weekly-review", snoozeTime)
 
 	if unit.Name != "orbit-snooze-weekly-review.timer" {
 		t.Fatalf("Expected timer name orbit-snooze-weekly-review.timer, got %s", unit.Name)
@@ -132,10 +117,7 @@ func TestGenerateSnoozeTimer(t *testing.T) {
 }
 
 func TestGenerateReminderUnits_NoCommand(t *testing.T) {
-	units, err := GenerateReminderUnits("test-reminder", []string{"hourly"}, "orbit")
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
+	units := GenerateReminderUnits("test-reminder", []string{"hourly"}, "orbit")
 
 	if len(units) != 2 {
 		t.Fatalf("Expected 2 units (service + timer), got %d", len(units))
@@ -170,18 +152,12 @@ func assertContains(t *testing.T, s, substr string) {
 }
 
 func TestGenerateTaskUnits_MultipleSchedules(t *testing.T) {
-	units, err := GenerateTaskUnits("standup", []string{"Mon..Fri 09:00", "Mon..Fri 13:30"}, config.OnMissedSkip, "orbit")
-	if err != nil {
-		t.Fatal(err)
-	}
+	units := GenerateTaskUnits("standup", []string{"Mon..Fri 09:00", "Mon..Fri 13:30"}, config.OnMissedSkip, "orbit")
 	if len(units) != 2 {
 		t.Fatalf("got %d units, want 2", len(units))
 	}
 	assertContains(t, units[1].Content, "[Timer]\nOnCalendar=Mon..Fri 09:00\nOnCalendar=Mon..Fri 13:30\nPersistent=false\n")
 
-	units, err = GenerateReminderUnits("r", []string{"daily", "Sat 10:00"}, "orbit")
-	if err != nil {
-		t.Fatal(err)
-	}
+	units = GenerateReminderUnits("r", []string{"daily", "Sat 10:00"}, "orbit")
 	assertContains(t, units[1].Content, "[Timer]\nOnCalendar=daily\nOnCalendar=Sat 10:00\nPersistent=true\n")
 }

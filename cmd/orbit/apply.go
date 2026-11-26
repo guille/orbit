@@ -116,11 +116,7 @@ func runApply(cfg *config.Config, stateStore *state.State, precomputed *configCh
 
 	manager := systemd.NewManager()
 
-	units, err := unitsToWrite(cfg, cs, force)
-	if err != nil {
-		return err
-	}
-
+	units := unitsToWrite(cfg, cs, force)
 	if len(units) > 0 {
 		tmpDir, cleanup, err := manager.WriteUnits(units)
 		if err != nil {
@@ -307,7 +303,7 @@ func changedEntries(cs configChangeSet) (tasks, reminders map[string]bool) {
 // costs a systemd-analyze verify and an enable round trip, both of which grow
 // with the size of the config. force regenerates everything, which is what
 // repairs unit files that drifted on disk without a config change.
-func unitsToWrite(cfg *config.Config, cs configChangeSet, force bool) ([]systemd.Unit, error) {
+func unitsToWrite(cfg *config.Config, cs configChangeSet, force bool) []systemd.Unit {
 	changedTasks, changedReminders := changedEntries(cs)
 
 	var units []systemd.Unit
@@ -315,23 +311,15 @@ func unitsToWrite(cfg *config.Config, cs configChangeSet, force bool) ([]systemd
 		if !force && !changedTasks[name] {
 			continue
 		}
-		u, err := systemd.GenerateTaskUnits(name, t.Schedule, t.OnMissed, cfg.OrbitBin)
-		if err != nil {
-			return nil, fmt.Errorf("generating units for task %s: %w", name, err)
-		}
-		units = append(units, u...)
+		units = append(units, systemd.GenerateTaskUnits(name, t.Schedule, t.OnMissed, cfg.OrbitBin)...)
 	}
 	for name, r := range cfg.Reminders {
 		if !force && !changedReminders[name] {
 			continue
 		}
-		u, err := systemd.GenerateReminderUnits(name, r.Schedule, cfg.OrbitBin)
-		if err != nil {
-			return nil, fmt.Errorf("generating units for reminder %s: %w", name, err)
-		}
-		units = append(units, u...)
+		units = append(units, systemd.GenerateReminderUnits(name, r.Schedule, cfg.OrbitBin)...)
 	}
-	return units, nil
+	return units
 }
 
 // unitsToRemove returns the units to uninstall for a changeset, along with the

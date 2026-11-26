@@ -518,10 +518,7 @@ func TestUnitsToRemove(t *testing.T) {
 // unitsToWrite iterates config maps, so only the set is deterministic.
 func writtenUnitNames(t *testing.T, cfg *config.Config, cs configChangeSet, force bool) []string {
 	t.Helper()
-	units, err := unitsToWrite(cfg, cs, force)
-	if err != nil {
-		t.Fatalf("unitsToWrite: %v", err)
-	}
+	units := unitsToWrite(cfg, cs, force)
 	names := make([]string, 0, len(units))
 	for _, u := range units {
 		names = append(names, u.Name)
