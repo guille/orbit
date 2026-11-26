@@ -5,17 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 
 	"go.guillerg.dev/orbit/internal/config"
 )
 
-// State represents the orbit state store.
+// State represents the orbit state store. It is not safe for concurrent use
+// by multiple goroutines; separate processes are serialized by a file lock.
 type State struct {
 	filePath string
-	mu       sync.RWMutex
 	data     stateData
 
 	// dirtyTasks and dirtyReminders track which keys were modified by this
@@ -247,9 +246,6 @@ func NewState(dataDir string) (*State, error) {
 
 // load reads the state from disk.
 func (s *State) load() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	data, err := os.ReadFile(s.filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -335,63 +331,36 @@ func (s *State) save(mutate func()) error {
 
 	// Re-read state from disk under the lock to pick up any changes
 	// made by other processes since we last loaded.
-	// Hold s.mu across reload + marshal to prevent goroutine mutations
-	// from slipping in between merge and serialization.
-	s.mu.Lock()
-
 	if err := s.reloadUnderLock(); err != nil {
-		s.mu.Unlock()
 		return fmt.Errorf("reloading state under lock: %w", err)
 	}
 	if mutate != nil {
 		mutate()
 	}
-
-	// Compute pending count from the map for JSON serialization.
-	pending := 0
-	for _, rs := range s.data.Reminders {
-		if rs.State == StatePending {
-			pending++
-		}
-	}
-	s.data.Pending = pending
+	s.data.Pending = s.Pending()
 
 	data, err := json.MarshalIndent(s.data, "", "  ")
-
-	// Save dirty state so we can restore on write failure.
-	oldDirtyTasks := s.dirtyTasks
-	oldDirtyReminders := s.dirtyReminders
-	oldDeletedTasks := s.deletedTasks
-	oldDeletedReminders := s.deletedReminders
-	oldDirtyAppliedConfig := s.dirtyAppliedConfig
-	oldDirtyEmbedVersion := s.dirtyEmbedVersion
-
-	// Clear dirty/deleted tracking now that changes are captured in data.
-	s.dirtyTasks = make(map[string]bool)
-	s.dirtyReminders = make(map[string]bool)
-	s.deletedTasks = make(map[string]bool)
-	s.deletedReminders = make(map[string]bool)
-	s.dirtyAppliedConfig = false
-	s.dirtyEmbedVersion = false
-
-	s.mu.Unlock()
-
 	if err != nil {
-		s.restoreDirtyState(oldDirtyTasks, oldDirtyReminders, oldDeletedTasks, oldDeletedReminders, oldDirtyAppliedConfig, oldDirtyEmbedVersion)
 		return fmt.Errorf("marshaling state: %w", err)
 	}
 
 	tmpFile := s.filePath + ".tmp"
 	if err := writeFileSync(tmpFile, data); err != nil {
-		s.restoreDirtyState(oldDirtyTasks, oldDirtyReminders, oldDeletedTasks, oldDeletedReminders, oldDirtyAppliedConfig, oldDirtyEmbedVersion)
 		return fmt.Errorf("writing temporary state file: %w", err)
 	}
 
 	if err := os.Rename(tmpFile, s.filePath); err != nil {
-		s.restoreDirtyState(oldDirtyTasks, oldDirtyReminders, oldDeletedTasks, oldDeletedReminders, oldDirtyAppliedConfig, oldDirtyEmbedVersion)
 		return fmt.Errorf("renaming state file: %w", err)
 	}
 	syncDir(filepath.Dir(s.filePath))
+
+	// Cleared only now, so a failed save leaves the changes marked for the next one.
+	clear(s.dirtyTasks)
+	clear(s.dirtyReminders)
+	clear(s.deletedTasks)
+	clear(s.deletedReminders)
+	s.dirtyAppliedConfig = false
+	s.dirtyEmbedVersion = false
 
 	s.updateSentinelFile()
 	return nil
@@ -434,29 +403,9 @@ func syncDir(dir string) {
 	d.Close()
 }
 
-// restoreDirtyState re-marks fields as dirty after a failed save, ensuring the next Save() retries.
-func (s *State) restoreDirtyState(tasks, reminders, delTasks, delReminders map[string]bool, appliedConfig, embedVersion bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k := range tasks {
-		s.dirtyTasks[k] = true
-	}
-	for k := range reminders {
-		s.dirtyReminders[k] = true
-	}
-	for k := range delTasks {
-		s.deletedTasks[k] = true
-	}
-	for k := range delReminders {
-		s.deletedReminders[k] = true
-	}
-	s.dirtyAppliedConfig = s.dirtyAppliedConfig || appliedConfig
-	s.dirtyEmbedVersion = s.dirtyEmbedVersion || embedVersion
-}
-
 // reloadUnderLock re-reads the state file from disk and merges it with
-// in-memory state. This must only be called while holding both the file lock
-// and s.mu. It merges by taking disk state as baseline and overlaying any
+// in-memory state. This must only be called while holding the file lock.
+// It merges by taking disk state as baseline and overlaying any
 // in-memory changes for tasks/reminders that this process has modified.
 //
 // NOTE: If two processes modify the same key simultaneously (e.g., a snooze
@@ -520,24 +469,13 @@ func (s *State) reloadUnderLock() error {
 		diskData.EmbedVersion = s.data.EmbedVersion
 	}
 
-	// Recalculate pending count from merged data
-	pending := 0
-	for _, rs := range diskData.Reminders {
-		if rs.State == StatePending {
-			pending++
-		}
-	}
-	diskData.Pending = pending
-
 	s.data = diskData
 	return nil
 }
 
 // updateSentinelFile writes or removes the pending sentinel file.
 func (s *State) updateSentinelFile() {
-	s.mu.RLock()
 	pending := s.data.Pending
-	s.mu.RUnlock()
 
 	sentinelFile := filepath.Join(filepath.Dir(s.filePath), "pending")
 
@@ -554,15 +492,11 @@ func (s *State) updateSentinelFile() {
 
 // GetTaskState returns the state for a task.
 func (s *State) GetTaskState(name string) TaskState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.data.Tasks[name]
 }
 
 // SetTaskState updates the state for a task.
 func (s *State) SetTaskState(name string, ts TaskState) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.data.Tasks[name] = ts
 	s.dirtyTasks[name] = true
 	delete(s.deletedTasks, name)
@@ -570,15 +504,11 @@ func (s *State) SetTaskState(name string, ts TaskState) {
 
 // GetReminderState returns the state for a reminder.
 func (s *State) GetReminderState(name string) ReminderState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.data.Reminders[name]
 }
 
 // SetReminderState updates the state for a reminder.
 func (s *State) SetReminderState(name string, rs ReminderState) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.data.Reminders[name] = rs
 	s.dirtyReminders[name] = true
 	delete(s.deletedReminders, name)
@@ -586,8 +516,6 @@ func (s *State) SetReminderState(name string, rs ReminderState) {
 
 // DeleteTaskState removes a task's state entry.
 func (s *State) DeleteTaskState(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.data.Tasks, name)
 	s.deletedTasks[name] = true
 	delete(s.dirtyTasks, name)
@@ -595,8 +523,6 @@ func (s *State) DeleteTaskState(name string) {
 
 // DeleteReminderState removes a reminder's state entry.
 func (s *State) DeleteReminderState(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.data.Reminders, name)
 	s.deletedReminders[name] = true
 	delete(s.dirtyReminders, name)
@@ -604,8 +530,6 @@ func (s *State) DeleteReminderState(name string) {
 
 // Pending returns the current count of pending reminders, computed from the map.
 func (s *State) Pending() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	count := 0
 	for _, rs := range s.data.Reminders {
 		if rs.State == StatePending {
@@ -617,23 +541,17 @@ func (s *State) Pending() int {
 
 // GetAppliedConfig returns the applied configuration, or nil if none has been applied yet.
 func (s *State) GetAppliedConfig() *AppliedConfig {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.data.AppliedConfig
 }
 
 // SetAppliedConfig stores the applied configuration. This is called by `orbit apply`.
 func (s *State) SetAppliedConfig(ac *AppliedConfig) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.data.AppliedConfig = ac
 	s.dirtyAppliedConfig = true
 }
 
 // GetAppliedTask returns the applied config for a task, and whether it exists.
 func (s *State) GetAppliedTask(name string) (AppliedTaskConfig, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.data.AppliedConfig == nil {
 		return AppliedTaskConfig{}, false
 	}
@@ -643,8 +561,6 @@ func (s *State) GetAppliedTask(name string) (AppliedTaskConfig, bool) {
 
 // GetAppliedReminder returns the applied config for a reminder, and whether it exists.
 func (s *State) GetAppliedReminder(name string) (AppliedReminderConfig, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.data.AppliedConfig == nil {
 		return AppliedReminderConfig{}, false
 	}
@@ -654,15 +570,11 @@ func (s *State) GetAppliedReminder(name string) (AppliedReminderConfig, bool) {
 
 // GetEmbedVersion returns the stored embed version.
 func (s *State) GetEmbedVersion() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.data.EmbedVersion
 }
 
 // SetEmbedVersion updates the stored embed version.
 func (s *State) SetEmbedVersion(v int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.data.EmbedVersion = v
 	s.dirtyEmbedVersion = true
 }

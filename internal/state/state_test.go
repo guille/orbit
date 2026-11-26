@@ -933,3 +933,45 @@ func TestAppliedConfig_SchedulesFlatten(t *testing.T) {
 		t.Errorf("TaskSchedules() = %v", got)
 	}
 }
+
+func TestState_FailedSaveKeepsChangesForRetry(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewState(dir)
+	if err != nil {
+		t.Fatalf("NewState: %v", err)
+	}
+	s.SetTaskState("keep", TaskState{LastExitCode: 7})
+	s.SetTaskState("gone", TaskState{})
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	s.SetTaskState("keep", TaskState{LastExitCode: 8})
+	s.DeleteTaskState("gone")
+
+	// A directory where the temporary file goes makes the write fail.
+	blocker := filepath.Join(dir, "state.json.tmp")
+	if err := os.Mkdir(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err == nil {
+		t.Fatal("Save succeeded with the temporary file blocked")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save retry: %v", err)
+	}
+
+	fresh, err := NewState(dir)
+	if err != nil {
+		t.Fatalf("NewState: %v", err)
+	}
+	if got := fresh.GetTaskState("keep").LastExitCode; got != 8 {
+		t.Errorf("keep: exit code = %d, want 8", got)
+	}
+	if _, ok := fresh.data.Tasks["gone"]; ok {
+		t.Error("gone: deletion was lost by the failed save")
+	}
+}
